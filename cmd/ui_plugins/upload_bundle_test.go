@@ -369,7 +369,7 @@ func TestCloudflareWAFError(t *testing.T) {
 			t.Fatal("expected an error")
 		}
 		msg := err.Error()
-		for _, want := range []string{"Our WAF has blocked this upload request", "SailPoint Security", "Cloudflare Ray ID: a634a5962ea94f01"} {
+		for _, want := range []string{"Your plugin upload was blocked by a SailPoint security firewall", "Cloudflare Ray ID to SailPoint support: a634a5962ea94f01"} {
 			if !strings.Contains(msg, want) {
 				t.Fatalf("expected %q in error, got: %s", want, msg)
 			}
@@ -385,7 +385,7 @@ func TestCloudflareWAFError(t *testing.T) {
 			t.Fatal("expected an error")
 		}
 		msg := err.Error()
-		if !strings.Contains(msg, "Our WAF has blocked this upload request") {
+		if !strings.Contains(msg, "Your plugin upload was blocked by a SailPoint security firewall") {
 			t.Fatalf("expected WAF message, got: %s", msg)
 		}
 		if strings.Contains(msg, "Ray ID") {
