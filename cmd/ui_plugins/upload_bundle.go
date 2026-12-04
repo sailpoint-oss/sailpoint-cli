@@ -11,6 +11,7 @@ import (
 	"net/textproto"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -174,6 +175,59 @@ func renderUploadSuccess(w io.Writer, body []byte, alias string, pluginURL strin
 		_, _ = fmt.Fprintf(w, "The plugin can be viewed at:\n%s\n", pluginURL)
 	}
 	return nil
+}
+
+// cloudflareRayIDBody matches the Ray ID on a Cloudflare block page,
+// e.g. `Cloudflare Ray ID: <strong class="font-semibold">a634a5962ea94f01</strong>`.
+// The optional <strong> wrapper is tolerated so a plain-text body also matches.
+var cloudflareRayIDBody = regexp.MustCompile(`(?i)Cloudflare Ray ID:\s*(?:<strong[^>]*>)?\s*([a-z0-9]+)`)
+
+// isCloudflareWAFBlock reports whether an asset-bundle upload response is a
+// Cloudflare WAF block rather than a genuine UMS 403. UMS 403s are JSON and
+// carry no Cloudflare markers; a WAF block is HTML served by Cloudflare. All
+// three conditions must hold:
+//   - HTTP status is 403
+//   - Content-Type starts with text/html
+//   - the response is from Cloudflare (Server: cloudflare, or a Cf-Ray header,
+//     or "Cloudflare Ray ID" in the body)
+func isCloudflareWAFBlock(status int, header http.Header, body []byte) bool {
+	if status != http.StatusForbidden {
+		return false
+	}
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(header.Get("Content-Type"))), "text/html") {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(header.Get("Server")), "cloudflare") {
+		return true
+	}
+	if strings.TrimSpace(header.Get("Cf-Ray")) != "" {
+		return true
+	}
+	return bytes.Contains(body, []byte("Cloudflare Ray ID"))
+}
+
+// cloudflareRayID returns the Ray ID identifying the blocked request. It
+// prefers the Cf-Ray header (stripping the trailing data-center suffix, e.g.
+// "a634a5962ea94f01-DFW" -> "a634a5962ea94f01") and falls back to the Ray ID
+// printed in the HTML body. It returns "" when neither is present.
+func cloudflareRayID(header http.Header, body []byte) string {
+	if ray := strings.TrimSpace(header.Get("Cf-Ray")); ray != "" {
+		id, _, _ := strings.Cut(ray, "-")
+		return id
+	}
+	if m := cloudflareRayIDBody.FindSubmatch(body); m != nil {
+		return string(m[1])
+	}
+	return ""
+}
+
+// cloudflareWAFError builds the user-facing WAF-block error. The raw HTML block
+// page is deliberately omitted.
+func cloudflareWAFError(header http.Header, body []byte) error {
+	if ray := cloudflareRayID(header, body); ray != "" {
+		return fmt.Errorf("Our WAF has blocked this upload request. If this continues to happen please contact SailPoint Security. Cloudflare Ray ID: %s", ray)
+	}
+	return fmt.Errorf("Our WAF has blocked this upload request. If this continues to happen please contact SailPoint Security.")
 }
 
 // mapUMSUploadError translates a non-2xx asset-bundle upload response

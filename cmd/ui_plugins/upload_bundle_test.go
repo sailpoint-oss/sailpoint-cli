@@ -5,11 +5,23 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// cloudflareBlockBody is a trimmed Cloudflare WAF block page, matching the
+// shape captured from the reproducing tenant.
+const cloudflareBlockBody = `<!DOCTYPE html>
+<html class="no-js" lang="en-US">
+<head><title>Attention Required! | Cloudflare</title></head>
+<body>
+<h1 data-translate="block_headline">Sorry, you have been blocked</h1>
+<span class="cf-footer-item sm:block sm:mb-1">Cloudflare Ray ID: <strong class="font-semibold">a634905bcae8aa16</strong></span>
+</body>
+</html>`
 
 // newOutDir creates a temporary directory populated with the given
 // forward-slash-relative files and returns its path.
@@ -244,4 +256,140 @@ func TestMapUMSUploadError(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIsCloudflareWAFBlock(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		header http.Header
+		body   string
+		want   bool
+	}{
+		{
+			name:   "waf block with all markers",
+			status: 403,
+			header: http.Header{"Content-Type": {"text/html; charset=UTF-8"}, "Server": {"cloudflare"}, "Cf-Ray": {"a634a5962ea94f01-DFW"}},
+			body:   cloudflareBlockBody,
+			want:   true,
+		},
+		{
+			name:   "detect via cf-ray only",
+			status: 403,
+			header: http.Header{"Content-Type": {"text/html"}, "Cf-Ray": {"a634a5962ea94f01-DFW"}},
+			body:   "<html></html>",
+			want:   true,
+		},
+		{
+			name:   "detect via body marker only",
+			status: 403,
+			header: http.Header{"Content-Type": {"text/html"}},
+			body:   cloudflareBlockBody,
+			want:   true,
+		},
+		{
+			name:   "json 403 from ums",
+			status: 403,
+			header: http.Header{"Content-Type": {"application/json; charset=utf-8"}},
+			body:   `{"statusCode":403,"message":"Forbidden"}`,
+			want:   false,
+		},
+		{
+			name:   "html 403 without cloudflare markers",
+			status: 403,
+			header: http.Header{"Content-Type": {"text/html"}},
+			body:   "<html><body>nope</body></html>",
+			want:   false,
+		},
+		{
+			name:   "non-403 html from cloudflare",
+			status: 500,
+			header: http.Header{"Content-Type": {"text/html"}, "Server": {"cloudflare"}, "Cf-Ray": {"a634a5962ea94f01-DFW"}},
+			body:   cloudflareBlockBody,
+			want:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isCloudflareWAFBlock(tt.status, tt.header, []byte(tt.body)); got != tt.want {
+				t.Fatalf("isCloudflareWAFBlock(%d, ...) = %v, want %v", tt.status, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCloudflareRayID(t *testing.T) {
+	tests := []struct {
+		name   string
+		header http.Header
+		body   string
+		want   string
+	}{
+		{
+			name:   "from header strips datacenter suffix",
+			header: http.Header{"Cf-Ray": {"a634a5962ea94f01-DFW"}},
+			body:   cloudflareBlockBody,
+			want:   "a634a5962ea94f01",
+		},
+		{
+			name:   "header wins over body",
+			header: http.Header{"Cf-Ray": {"a634a5962ea94f01-DFW"}},
+			body:   "Cloudflare Ray ID: <strong>deadbeefdeadbeef</strong>",
+			want:   "a634a5962ea94f01",
+		},
+		{
+			name:   "falls back to body when header absent",
+			header: http.Header{},
+			body:   cloudflareBlockBody,
+			want:   "a634905bcae8aa16",
+		},
+		{
+			name:   "both absent returns empty",
+			header: http.Header{},
+			body:   "<html><body>nope</body></html>",
+			want:   "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := cloudflareRayID(tt.header, []byte(tt.body)); got != tt.want {
+				t.Fatalf("cloudflareRayID() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCloudflareWAFError(t *testing.T) {
+	t.Run("includes ray id and omits html", func(t *testing.T) {
+		header := http.Header{"Cf-Ray": {"a634a5962ea94f01-DFW"}}
+		err := cloudflareWAFError(header, []byte(cloudflareBlockBody))
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+		msg := err.Error()
+		for _, want := range []string{"Our WAF has blocked this upload request", "SailPoint Security", "Cloudflare Ray ID: a634a5962ea94f01"} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("expected %q in error, got: %s", want, msg)
+			}
+		}
+		if strings.Contains(msg, "<!DOCTYPE html") || strings.Contains(msg, "<html") {
+			t.Fatalf("error must not contain the HTML block page, got: %s", msg)
+		}
+	})
+
+	t.Run("no ray id drops the clause", func(t *testing.T) {
+		err := cloudflareWAFError(http.Header{}, []byte("<html><body>blocked</body></html>"))
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "Our WAF has blocked this upload request") {
+			t.Fatalf("expected WAF message, got: %s", msg)
+		}
+		if strings.Contains(msg, "Ray ID") {
+			t.Fatalf("expected no Ray ID clause when id is absent, got: %s", msg)
+		}
+	})
 }
