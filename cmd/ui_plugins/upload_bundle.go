@@ -225,9 +225,9 @@ func cloudflareRayID(header http.Header, body []byte) string {
 // page is deliberately omitted.
 func cloudflareWAFError(header http.Header, body []byte) error {
 	if ray := cloudflareRayID(header, body); ray != "" {
-		return fmt.Errorf("Our WAF has blocked this upload request. If this continues to happen please contact SailPoint Security. Cloudflare Ray ID: %s", ray)
+		return fmt.Errorf("Your plugin upload was blocked by a SailPoint security firewall. Provide this Cloudflare Ray ID to SailPoint support: %s", ray)
 	}
-	return fmt.Errorf("Our WAF has blocked this upload request. If this continues to happen please contact SailPoint Security.")
+	return fmt.Errorf("Your plugin upload was blocked by a SailPoint security firewall. If this continues to happen please contact SailPoint support.")
 }
 
 // mapUMSUploadError translates a non-2xx asset-bundle upload response
