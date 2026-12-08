@@ -87,6 +87,9 @@ func runUpload(ctx context.Context, c client.Client, manifestPath string, flagOu
 	}
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		if isCloudflareWAFBlock(resp.StatusCode, resp.Header, respBody) {
+			return cloudflareWAFError(resp.Header, respBody)
+		}
 		return mapUMSUploadError(resp.StatusCode, respBody, cfg.Manifest.Alias)
 	}
 
