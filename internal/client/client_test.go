@@ -143,3 +143,15 @@ func TestRequestsToOtherOriginsCarryNoToken(t *testing.T) {
 		t.Fatalf("expected no authorization header on the loopback request, but got: %s", got)
 	}
 }
+
+// TestNewSpClientUsesRetryTransport covers marketplace (and other) API calls going through
+// the retrying client, not a bare http.Client.
+func TestNewSpClientUsesRetryTransport(t *testing.T) {
+	c, ok := NewSpClient(config.CLIConfig{}).(*SpClient)
+	if !ok {
+		t.Fatal("expected *SpClient")
+	}
+	if _, ok := c.client.Transport.(*retryTransport); !ok {
+		t.Fatalf("expected retryTransport, got %T", c.client.Transport)
+	}
+}

@@ -471,6 +471,8 @@ func Validate() error {
 	var errors int
 	authType := GetAuthType()
 
+	WarnEnvOverridesActiveEnvironmentOnce()
+
 	if err := CheckEnvironment(); err != nil {
 		return err
 	}
