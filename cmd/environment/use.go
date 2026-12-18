@@ -27,6 +27,7 @@ func newUseCommand() *cobra.Command {
 			if environments[env] != nil {
 				config.SetActiveEnvironment(env)
 				log.Info("Active Environment", "env", env)
+				config.WarnAuthEnvAfterSwitch()
 			} else {
 				log.Warn("Environment does not exist \nUse `sail env create " + env + "` to create it.")
 			}
