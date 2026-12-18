@@ -13,6 +13,10 @@ import (
 // publisherTenantIDForTest overrides tenant resolution in tests.
 var publisherTenantIDForTest string
 
+// authToken returns the access token of the active environment. Tests replace it so that
+// exported SAIL_* credentials or a cached login cannot reach a real tenant.
+var authToken = config.GetAuthToken
+
 var uuidRE = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 func resolvePublisherTenantID(existing string) (string, error) {
@@ -26,7 +30,7 @@ func resolvePublisherTenantID(existing string) (string, error) {
 }
 
 func publisherTenantIDFromAuth() (string, error) {
-	token, err := config.GetAuthToken()
+	token, err := authToken()
 	if err != nil || strings.TrimSpace(token) == "" {
 		return "", fmt.Errorf("publisher tenant id is required to write sourceSrn in %s; log in with '%s env' and try again", manifestLockJsonName, cliName)
 	}

@@ -30,14 +30,9 @@ var expectedPackageDirectories = []string{
 func TestInitWarnsThatAppDevelopmentPlatformRequiresALicense(t *testing.T) {
 	t.Setenv(sailBaseURLEnvVar, testBaseURL)
 
-	origWd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("could not get wd: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(origWd) })
-	if err := os.Chdir(t.TempDir()); err != nil {
-		t.Fatalf("chdir failed: %v", err)
-	}
+	// t.Chdir restores the working directory before t.TempDir is removed; Windows cannot
+	// delete a directory that is still the working directory.
+	t.Chdir(t.TempDir())
 
 	root := &cobra.Command{Use: "sail", Version: "2.2.12"}
 	root.AddCommand(newInitCommand())

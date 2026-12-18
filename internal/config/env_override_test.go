@@ -20,6 +20,7 @@ const (
 // one the request will reach.
 func TestWarnEnvOverridesActiveEnvironmentReportsTheTenantInUse(t *testing.T) {
 	// given
+	givenGOOS(t, "linux")
 	givenActiveEnvironment(t, acmeSolarEnv, acmeSolarBaseURL)
 	givenAuthEnv(t, acmeWindBaseURL, "client-id", "client-secret")
 	warnings := captureWarnings(t)
@@ -94,6 +95,7 @@ func TestWarnEnvOverridesActiveEnvironmentStaysQuietWithoutExportedURL(t *testin
 // SAIL_BASE_URL agrees with the environment.
 func TestWarnAuthEnvAfterSwitchReportsCredentialsWithoutBaseURL(t *testing.T) {
 	// given
+	givenGOOS(t, "linux")
 	givenActiveEnvironment(t, acmeSolarEnv, acmeSolarBaseURL)
 	givenAuthEnv(t, "", "client-id", "")
 	warnings := captureWarnings(t)

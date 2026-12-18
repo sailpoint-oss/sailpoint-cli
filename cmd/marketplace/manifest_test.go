@@ -2,6 +2,7 @@
 package marketplace
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -504,7 +505,12 @@ func TestValidatePackageAssetLockRejectsHashMismatch(t *testing.T) {
 func TestRecordManifestAssetsWithoutLoginPinsHashButNotSRN(t *testing.T) {
 	saved := publisherTenantIDForTest
 	publisherTenantIDForTest = ""
-	t.Cleanup(func() { publisherTenantIDForTest = saved })
+	savedAuthToken := authToken
+	authToken = func() (string, error) { return "", errors.New("not logged in") }
+	t.Cleanup(func() {
+		publisherTenantIDForTest = saved
+		authToken = savedAuthToken
+	})
 
 	dir := initializedPackage(t)
 	wfDir := filepath.Join(dir, assetsDirName, "workflows")
