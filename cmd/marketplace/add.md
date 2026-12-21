@@ -15,7 +15,9 @@ Supported type flags (singular and plural spellings are equivalent, e.g. `--work
 
 Run this command from inside a package directory created by `sail marketplace init`. It operates on the current directory and errors if it is not a valid package.
 
-Remote references with explicit ids or names are fetched in sequential batches of 50 (at most 1000 ids or names per invocation) so the export request stays within gateway limits. Each batch blocks until the server-side export completes. `*` still requests every object of that type in one export (`"WORKFLOW":[]` on the wire).
+Remote references with explicit ids or names are fetched in sequential batches of 50 so the export request stays within gateway limits. Each batch blocks until the server-side export completes. `*` still requests every object of that type in one export (`"WORKFLOW":[]` on the wire).
+
+A package holds at most 50 items (one per object file or UI plugin). `add` counts what is already in the package plus what it would add, once before the export and again after it, when `*` has been resolved. If the total would go over 50, nothing is written. If a write fails partway, the objects already written are still recorded in `manifest.lock.json`.
 
 Objects are written under the matching `assets/<type>/` folder. If a file already exists with identical content (same SHA-256) it is left untouched; if it differs you are prompted before it is overwritten. Pass `--force` to overwrite without prompting.
 

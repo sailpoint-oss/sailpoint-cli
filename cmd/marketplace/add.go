@@ -7,6 +7,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -33,8 +34,6 @@ const exportEndpoint = "/marketplace/v1/export"
 const allObjects = "*"
 
 const (
-	// maxExportRefs is the most explicit ids/names one add may send. "*" does not count.
-	maxExportRefs = 1000
 	// exportBatchSize is how many refs go in one POST (below the installer's 200-per-type limit).
 	exportBatchSize = 50
 )
@@ -314,8 +313,20 @@ func runAdd(ctx context.Context, c client.Client, output string, selections []se
 	for apiType := range exportAll {
 		req.ObjectTypes[apiType] = []string{}
 	}
-	if n := countExportRefs(req.ObjectTypes); n > maxExportRefs {
-		return 0, fmt.Errorf("too many objects to add (%d); the limit is %d. Pass fewer ids or names, or split across multiple add commands", n, maxExportRefs)
+	// Check the item limit before the export, with what is already in the package and the ids and
+	// names asked for. "*" is counted after the export, when it has been resolved.
+	planned, err := newPackageItems(output)
+	if err != nil {
+		return 0, err
+	}
+	for _, p := range pluginDirs {
+		planned.add(uiPluginItemKey(p.path))
+	}
+	for _, l := range locals {
+		planned.add(fileItemKey(filepath.ToSlash(filepath.Join(assetsDirName, l.folder, filepath.Base(l.path)))))
+	}
+	if err := planned.checkLimit(planned.newRefs(req.ObjectTypes)); err != nil {
+		return 0, err
 	}
 
 	var parameters []exportParameter
@@ -352,6 +363,38 @@ func runAdd(ctx context.Context, c client.Client, output string, selections []se
 		return fileSkipped
 	}
 
+	// Export everything before writing anything, so a failed batch or a package that would go over
+	// the item limit leaves the package as it was.
+	// Ids of the TRANSFORMs the export returned, union across batches, so
+	// explainSkippedTransforms can account for the ones it did not.
+	exportedTransforms := map[string]bool{}
+	var responses []*exportResponse
+	for _, batch := range buildParameterizedExportBatches(req.ObjectTypes, parameters) {
+		resp, err := exportObjects(ctx, c, batch)
+		if err != nil {
+			return 0, err
+		}
+		if w := strings.TrimSpace(resp.Warning); w != "" {
+			_, _ = fmt.Fprintf(out, "Warning: %s\n", w)
+		} else if strings.EqualFold(resp.Status, exportStatusPartiallyComplete) {
+			_, _ = fmt.Fprintf(out, "Warning: export completed partially; some requested objects were not exported\n")
+		}
+		exportedTransformIDs(resp, exportedTransforms)
+		responses = append(responses, resp)
+	}
+	for _, resp := range responses {
+		keys, err := exportItemKeys(resp)
+		if err != nil {
+			return 0, err
+		}
+		for _, key := range keys {
+			planned.add(key)
+		}
+	}
+	if err := planned.checkLimit(0); err != nil {
+		return 0, err
+	}
+
 	count := 0
 	addedTypes := map[string]bool{}
 	var manifestAssets []ManifestAsset
@@ -360,7 +403,7 @@ func runAdd(ctx context.Context, c client.Client, output string, selections []se
 		written, asset, err := addUIPluginWorkspace(output, p.path, out, decide)
 		count += written
 		if err != nil {
-			return count, err
+			return finishAdd(output, count, addedTypes, manifestAssets, err)
 		}
 		addedTypes[p.apiType] = true
 		asset.MarketplaceType = p.apiType
@@ -371,13 +414,13 @@ func runAdd(ctx context.Context, c client.Client, output string, selections []se
 		_, _ = fmt.Fprintf(out, "Warning: %s is a local file; copying it without Config Hub parameterization\n", l.path)
 		destDir := filepath.Join(output, assetsDirName, l.folder)
 		if err := createDir(destDir); err != nil {
-			return count, err
+			return finishAdd(output, count, addedTypes, manifestAssets, err)
 		}
 		destPath := filepath.Join(destDir, filepath.Base(l.path))
 
 		content, err := os.ReadFile(l.path)
 		if err != nil {
-			return count, fmt.Errorf("reading %s: %w", l.path, err)
+			return finishAdd(output, count, addedTypes, manifestAssets, fmt.Errorf("reading %s: %w", l.path, err))
 		}
 		id, name := identityFromAssetFile(l.path)
 		if id == "" {
@@ -398,7 +441,7 @@ func runAdd(ctx context.Context, c client.Client, output string, selections []se
 		switch decide(destPath, content) {
 		case fileWrite:
 			if err := createFile(destPath, content); err != nil {
-				return count, fmt.Errorf("copying %s: %w", l.path, err)
+				return finishAdd(output, count, addedTypes, manifestAssets, fmt.Errorf("copying %s: %w", l.path, err))
 			}
 			_, _ = fmt.Fprintf(out, "Copied %s -> %s\n", l.path, destPath)
 			count++
@@ -410,21 +453,7 @@ func runAdd(ctx context.Context, c client.Client, output string, selections []se
 		}
 	}
 
-	// Ids of the TRANSFORMs the export returned, union across batches, so
-	// explainSkippedTransforms can account for the ones it did not.
-	exportedTransforms := map[string]bool{}
-
-	for _, batch := range buildParameterizedExportBatches(req.ObjectTypes, parameters) {
-		resp, err := exportObjects(ctx, c, batch)
-		if err != nil {
-			return count, err
-		}
-		if w := strings.TrimSpace(resp.Warning); w != "" {
-			_, _ = fmt.Fprintf(out, "Warning: %s\n", w)
-		} else if strings.EqualFold(resp.Status, exportStatusPartiallyComplete) {
-			_, _ = fmt.Fprintf(out, "Warning: export completed partially; some requested objects were not exported\n")
-		}
-		exportedTransformIDs(resp, exportedTransforms)
+	for _, resp := range responses {
 		written, writtenTypes, writtenAssets, err := writeResults(output, resp, out, decide)
 		count += written
 		for t := range writtenTypes {
@@ -432,10 +461,10 @@ func runAdd(ctx context.Context, c client.Client, output string, selections []se
 		}
 		manifestAssets = append(manifestAssets, writtenAssets...)
 		if err != nil {
-			return count, err
+			return finishAdd(output, count, addedTypes, manifestAssets, err)
 		}
 		if err := mergePackageQuestions(output, resp.ParameterQuestions, writtenAssets); err != nil {
-			return count, err
+			return finishAdd(output, count, addedTypes, manifestAssets, err)
 		}
 		printParameterQuestions(out, questionsForAssets(resp.ParameterQuestions, writtenAssets))
 	}
@@ -446,23 +475,28 @@ func runAdd(ctx context.Context, c client.Client, output string, selections []se
 		explainSkippedTransforms(ctx, c, out, refs, exportAll[transformAPIType], exportedTransforms)
 	}
 
+	return finishAdd(output, count, addedTypes, manifestAssets, nil)
+}
+
+// finishAdd records the object types and lock entries for what was written. It runs when a
+// later step failed too, so files already on disk are never left without the lock entries that
+// build requires.
+func finishAdd(output string, count int, addedTypes map[string]bool, assets []ManifestAsset, err error) (int, error) {
 	if len(addedTypes) > 0 {
-		if err := addSupportedObjectTypes(output, addedTypes); err != nil {
-			return count, err
+		if typesErr := addSupportedObjectTypes(output, addedTypes); typesErr != nil {
+			return count, errors.Join(err, typesErr)
 		}
 	}
-
-	if len(manifestAssets) > 0 {
-		meta, err := loadMetadata(output)
-		if err != nil {
-			return count, err
+	if len(assets) > 0 {
+		meta, metaErr := loadMetadata(output)
+		if metaErr != nil {
+			return count, errors.Join(err, metaErr)
 		}
-		if err := recordManifestAssets(output, meta, manifestAssets, time.Now()); err != nil {
-			return count, err
+		if recordErr := recordManifestAssets(output, meta, assets, time.Now()); recordErr != nil {
+			return count, errors.Join(err, recordErr)
 		}
 	}
-
-	return count, nil
+	return count, err
 }
 
 // addUIPluginWorkspace copies a workspace into assets/ui-plugins/<alias>/.
@@ -587,15 +621,6 @@ func exportObjects(ctx context.Context, c client.Client, req exportRequest) (*ex
 	return &out, nil
 }
 
-// countExportRefs counts explicit ids/names. Empty lists ("*") do not count.
-func countExportRefs(types map[string][]string) int {
-	n := 0
-	for _, ids := range types {
-		n += len(ids)
-	}
-	return n
-}
-
 // buildExportBatches splits objectTypes into sequential POSTs of at most exportBatchSize ids each.
 func buildExportBatches(types map[string][]string) []exportRequest {
 	return buildParameterizedExportBatches(types, nil)
@@ -683,10 +708,7 @@ func writeResults(output string, resp *exportResponse, out io.Writer, decide fun
 		}
 
 		for i, obj := range res.Objects {
-			fileName := idFromData(obj.Data)
-			if fileName == "" {
-				fileName = fmt.Sprintf("%s-%d", strings.ToLower(marketplaceType), i)
-			}
+			fileName := exportedFileName(obj, marketplaceType, i)
 			manifestID := manifestIDFromData(obj.Data, fileName)
 
 			destPath := filepath.Join(destDir, fileName+".json")
@@ -720,6 +742,15 @@ func writeResults(output string, resp *exportResponse, out io.Writer, decide fun
 		}
 	}
 	return count, types, assets, nil
+}
+
+// exportedFileName is the file stem an exported object is written under: its id, or its type and
+// position when it has none.
+func exportedFileName(obj exportObjectItem, marketplaceType string, i int) string {
+	if name := idFromData(obj.Data); name != "" {
+		return name
+	}
+	return fmt.Sprintf("%s-%d", strings.ToLower(marketplaceType), i)
 }
 
 // isSRN reports whether a value is a SailPoint resource name.

@@ -676,36 +676,158 @@ func TestBuildExportBatches(t *testing.T) {
 	}
 }
 
-func TestRunAddCapsExportRefs(t *testing.T) {
-	output := initializedPackage(t)
-	ids := make([]string, maxExportRefs+1)
-	for i := range ids {
-		ids[i] = fmt.Sprintf("id-%d", i)
+// TestRunAddItemLimit covers the 50-item package limit that build enforces. add refuses before
+// it writes anything, counting what is already in the package once, and counting a "*" export
+// after it resolves.
+func TestRunAddItemLimit(t *testing.T) {
+	tests := []struct {
+		name      string
+		existing  int
+		refs      []string
+		exported  int // objects a "*" export returns; used when refs is nil
+		wantErr   string
+		wantPosts int
+	}{
+		{name: "new ids over the limit", refs: workflowIDs(0, 51), wantErr: "bring the package to 51 items", wantPosts: 0},
+		{name: "existing items plus new ids over the limit", existing: 49, refs: workflowIDs(49, 51), wantErr: "bring the package to 51 items, and a package can hold at most 50 (it has 49 now)", wantPosts: 0},
+		{name: "ids already in the package are not counted again", existing: 50, refs: []string{"wf-00", "Workflow wf-01"}, wantPosts: 1},
+		{name: "a wildcard that resolves over the limit", exported: 51, wantErr: "bring the package to 51 items", wantPosts: 1},
+		{name: "a wildcard that fits", existing: 10, exported: 40, wantPosts: 1},
 	}
-	posted := 0
-	c := &fakeClient{postFn: func(context.Context, string, string, io.Reader, map[string]string) (*http.Response, error) {
-		posted++
-		return jsonResponse(http.StatusOK, `{"status":"COMPLETE","results":[]}`), nil
-	}}
-	sels := make([]selection, len(ids))
-	for i, id := range ids {
-		sels[i] = selection{ot: otByFlag(t, "workflow"), value: id}
-	}
-	_, err := runAdd(context.Background(), c, output, sels, io.Discard, nil, true)
-	if err == nil || !strings.Contains(err.Error(), "too many objects") || !strings.Contains(err.Error(), "1001") {
-		t.Fatalf("expected cap error with count, got %v", err)
-	}
-	if posted != 0 {
-		t.Errorf("expected zero POSTs, got %d", posted)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			output := initializedPackage(t)
+			seedWorkflowFiles(t, output, tt.existing)
+			before := workflowFileCount(t, output)
+
+			c := &fakeClient{}
+			c.postFn = func(context.Context, string, string, io.Reader, map[string]string) (*http.Response, error) {
+				var sent exportRequest
+				if err := json.Unmarshal(c.postBody, &sent); err != nil {
+					return nil, err
+				}
+				var ids []string
+				for _, ref := range sent.ObjectTypes["WORKFLOW"] {
+					// A name resolves to the object's id, as the export does.
+					ids = append(ids, strings.TrimPrefix(ref, "Workflow "))
+				}
+				if len(ids) == 0 {
+					ids = workflowIDs(0, tt.exported)
+				}
+				return jsonResponse(http.StatusOK, workflowExportBody(ids)), nil
+			}
+			sels := []selection{{ot: otByFlag(t, "workflow"), value: allObjects}}
+			if tt.refs != nil {
+				sels = nil
+				for _, ref := range tt.refs {
+					sels = append(sels, selection{ot: otByFlag(t, "workflow"), value: ref})
+				}
+			}
+
+			_, err := runAdd(context.Background(), c, output, sels, io.Discard, nil, true)
+
+			if tt.wantErr == "" && err != nil {
+				t.Fatalf("runAdd: %v", err)
+			}
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) || !strings.Contains(err.Error(), "Nothing was added") {
+					t.Fatalf("runAdd error = %v, want it to contain %q", err, tt.wantErr)
+				}
+				if got := workflowFileCount(t, output); got != before {
+					t.Errorf("a refused add wrote files: %d workflow files, had %d", got, before)
+				}
+			}
+			if got := len(c.postBodies); got != tt.wantPosts {
+				t.Errorf("export POSTs = %d, want %d", got, tt.wantPosts)
+			}
+		})
 	}
 }
 
+// TestRunAddRecordsLockWhenAWriteFails covers a write that fails partway: the objects already
+// written still get lock entries, so build does not reject them as files add never recorded.
+func TestRunAddRecordsLockWhenAWriteFails(t *testing.T) {
+	output := initializedPackage(t)
+	// A directory where the second object's file goes makes that write fail.
+	if err := os.MkdirAll(filepath.Join(output, assetsDirName, "workflows", "wf-01.json"), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	c := &fakeClient{postFn: func(context.Context, string, string, io.Reader, map[string]string) (*http.Response, error) {
+		return jsonResponse(http.StatusOK, workflowExportBody([]string{"wf-00", "wf-01"})), nil
+	}}
+	sels := []selection{{ot: otByFlag(t, "workflow"), value: "wf-00"}, {ot: otByFlag(t, "workflow"), value: "wf-01"}}
+
+	_, err := runAdd(context.Background(), c, output, sels, io.Discard, nil, true)
+	if err == nil {
+		t.Fatal("expected the second write to fail")
+	}
+
+	lock, loadErr := loadManifest(output)
+	if loadErr != nil {
+		t.Fatalf("loadManifest: %v", loadErr)
+	}
+	var paths []string
+	for _, a := range lock.Assets {
+		paths = append(paths, a.Path)
+	}
+	want := []string{assetsDirName + "/workflows/wf-00.json"}
+	if !reflect.DeepEqual(paths, want) {
+		t.Errorf("lock paths = %v, want %v", paths, want)
+	}
+}
+
+// workflowIDs returns wf-<from> through wf-<to-1>.
+func workflowIDs(from, to int) []string {
+	var ids []string
+	for i := from; i < to; i++ {
+		ids = append(ids, fmt.Sprintf("wf-%02d", i))
+	}
+	return ids
+}
+
+// workflowExportBody is an export response with one workflow per id, named "Workflow <id>".
+func workflowExportBody(ids []string) string {
+	objs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		objs = append(objs, fmt.Sprintf(`{"data":{"id":%q,"name":"Workflow %s"}}`, id, id))
+	}
+	return fmt.Sprintf(`{"status":"COMPLETE","results":[{"objectType":"WORKFLOW","objects":[%s]}]}`, strings.Join(objs, ","))
+}
+
+// seedWorkflowFiles writes n workflow files, wf-00 onwards, as an earlier add would have.
+func seedWorkflowFiles(t *testing.T, output string, n int) {
+	t.Helper()
+	dir := filepath.Join(output, assetsDirName, "workflows")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	for _, id := range workflowIDs(0, n) {
+		body := fmt.Sprintf(`{"id":%q,"name":"Workflow %s"}`, id, id)
+		if err := os.WriteFile(filepath.Join(dir, id+".json"), []byte(body), 0o644); err != nil {
+			t.Fatalf("seed %s: %v", id, err)
+		}
+	}
+}
+
+func workflowFileCount(t *testing.T, output string) int {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(output, assetsDirName, "workflows"))
+	if os.IsNotExist(err) {
+		return 0
+	}
+	if err != nil {
+		t.Fatalf("read workflows: %v", err)
+	}
+	return len(entries)
+}
+
+// TestRunAddChunksExplicitIDs covers more ids than one export batch takes. The last id repeats
+// the first, so the package stays within the 50-item limit while 51 ids are sent.
 func TestRunAddChunksExplicitIDs(t *testing.T) {
 	output := initializedPackage(t)
-	ids := make([]string, 51)
-	sels := make([]selection, 51)
+	ids := append(workflowIDs(0, 50), "wf-00")
+	sels := make([]selection, len(ids))
 	for i := range ids {
-		ids[i] = fmt.Sprintf("wf-%02d", i)
 		sels[i] = selection{ot: otByFlag(t, "workflow"), value: ids[i]}
 	}
 	c := &fakeClient{}
@@ -726,8 +848,8 @@ func TestRunAddChunksExplicitIDs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runAdd: %v", err)
 	}
-	if count != 51 {
-		t.Errorf("expected 51 added, got %d", count)
+	if count != 50 {
+		t.Errorf("expected 50 added, got %d", count)
 	}
 	if len(c.postBodies) != 2 {
 		t.Fatalf("expected 2 POSTs, got %d", len(c.postBodies))

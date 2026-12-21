@@ -243,6 +243,20 @@ func removeManifestAssets(dir string, manifest Manifest, removed []ManifestAsset
 
 // collectManifestAssets derives lock entries from files under assets/.
 func collectManifestAssets(packageDir string) ([]ManifestAsset, error) {
+	assets, err := discoverManifestAssets(packageDir)
+	if err != nil {
+		return nil, err
+	}
+	m := Manifest{Assets: assets}
+	if err := stampManifestAssets(packageDir, &m); err != nil {
+		return nil, err
+	}
+	return m.Assets, nil
+}
+
+// discoverManifestAssets lists the assets on disk, one per file or UI plugin folder, without
+// hashing them or resolving sourceSrn.
+func discoverManifestAssets(packageDir string) ([]ManifestAsset, error) {
 	assetsRoot := filepath.Join(packageDir, assetsDirName)
 	typeDirs, err := os.ReadDir(assetsRoot)
 	if err != nil {
@@ -294,11 +308,7 @@ func collectManifestAssets(packageDir string) ([]ManifestAsset, error) {
 	}
 
 	sortManifestAssets(assets)
-	m := Manifest{Assets: assets}
-	if err := stampManifestAssets(packageDir, &m); err != nil {
-		return nil, err
-	}
-	return m.Assets, nil
+	return assets, nil
 }
 
 // collectUIPluginManifestAssets reads one lock entry per alias folder.
