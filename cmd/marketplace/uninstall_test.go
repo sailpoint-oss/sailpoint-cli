@@ -158,15 +158,15 @@ func TestUninstallKeepsPollingThroughRemoving(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !routes.liveAfterRemoving {
-		t.Fatalf("live report was read before REMOVING: %v", routes.getURLs)
+	if !routes.resultAfterRemoving {
+		t.Fatalf("result report was read before REMOVING: %v", routes.getURLs)
 	}
 	if !strings.Contains(out.String(), "Status: REMOVING") {
 		t.Fatalf("stdout = %s", out.String())
 	}
 }
 
-func TestUninstallSuccessPrintsTheLiveReport(t *testing.T) {
+func TestUninstallSuccessPrintsTheResultReport(t *testing.T) {
 	routes := newUninstallRoutes()
 	routes.finishRemoved = true
 	var out bytes.Buffer
@@ -174,6 +174,7 @@ func TestUninstallSuccessPrintsTheLiveReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertReadUninstallResult(t, routes.getURLs)
 	text := out.String()
 	for _, want := range []string{
 		"Uninstalled package pkg-1 (version 1.0.0, installation inst-1, status REMOVED)",
@@ -193,34 +194,36 @@ func TestUninstallSuccessPrintsTheLiveReport(t *testing.T) {
 	}
 }
 
-func TestUninstallSuccessWithExpiredLiveReportExitsZero(t *testing.T) {
+func TestUninstallSuccessWithExpiredResultReportExitsZero(t *testing.T) {
 	routes := newUninstallRoutes()
 	routes.finishRemoved = true
-	routes.liveCode = http.StatusGone
-	routes.live = atlasCode(errUninstallReportExpired, "track-live")
+	routes.resultCode = http.StatusGone
+	routes.result = atlasCode(errUninstallReportExpired, "track-result")
 	var out bytes.Buffer
 	err := runUninstall(context.Background(), routes.client(), "pkg-1", strings.NewReader("y\n"), &out, time.Minute, false, noInstallWait)
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertReadUninstallResult(t, routes.getURLs)
 	text := out.String()
-	if !strings.Contains(text, "Uninstalled package pkg-1") || !strings.Contains(text, errUninstallReportExpired) || !strings.Contains(text, "Tracking ID: track-live") {
+	if !strings.Contains(text, "Uninstalled package pkg-1") || !strings.Contains(text, errUninstallReportExpired) || !strings.Contains(text, "Tracking ID: track-result") {
 		t.Fatalf("stdout = %s", text)
 	}
 }
 
-func TestUninstallSuccessWithUnavailableLiveReportExitsZero(t *testing.T) {
+func TestUninstallSuccessWithUnavailableResultReportExitsZero(t *testing.T) {
 	routes := newUninstallRoutes()
 	routes.finishRemoved = true
-	routes.liveCode = http.StatusServiceUnavailable
-	routes.live = atlasText("UNINSTALL_REPORT_UNAVAILABLE", "track-live")
+	routes.resultCode = http.StatusServiceUnavailable
+	routes.result = atlasText("UNINSTALL_REPORT_UNAVAILABLE", "track-result")
 	var out bytes.Buffer
 	err := runUninstall(context.Background(), routes.client(), "pkg-1", strings.NewReader("y\n"), &out, time.Minute, false, noInstallWait)
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertReadUninstallResult(t, routes.getURLs)
 	text := out.String()
-	if !strings.Contains(text, "Uninstalled package pkg-1") || !strings.Contains(text, "UNINSTALL_REPORT_UNAVAILABLE") || !strings.Contains(text, "Tracking ID: track-live") {
+	if !strings.Contains(text, "Uninstalled package pkg-1") || !strings.Contains(text, "UNINSTALL_REPORT_UNAVAILABLE") || !strings.Contains(text, "Tracking ID: track-result") {
 		t.Fatalf("stdout = %s", text)
 	}
 }
@@ -228,12 +231,13 @@ func TestUninstallSuccessWithUnavailableLiveReportExitsZero(t *testing.T) {
 func TestUninstallIncompletePrintsUnknown(t *testing.T) {
 	routes := newUninstallRoutes()
 	routes.endedCode = errUninstallIncomplete
-	routes.live = `{"installationId":"inst-1","status":"COMPLETE","uninstallStatus":"ENDED","uninstallErrorCode":"UNINSTALL_INCOMPLETE","packageId":"pkg-1","version":"1.0.0","objects":[{"objectType":"WORKFLOW","objectId":"wf-kept","objectName":"Joiner","outcome":"UNKNOWN","detail":"not reported"},{"objectType":"WORKFLOW","objectId":"wf-gone","objectName":"Leaver","outcome":"REMOVED"}]}`
+	routes.result = `{"installationId":"inst-1","status":"COMPLETE","uninstallStatus":"ENDED","uninstallErrorCode":"UNINSTALL_INCOMPLETE","packageId":"pkg-1","version":"1.0.0","objects":[{"objectType":"WORKFLOW","objectId":"wf-kept","objectName":"Joiner","outcome":"UNKNOWN","detail":"not reported"},{"objectType":"WORKFLOW","objectId":"wf-gone","objectName":"Leaver","outcome":"REMOVED"}]}`
 	var out bytes.Buffer
 	err := runUninstall(context.Background(), routes.client(), "pkg-1", strings.NewReader("y\n"), &out, time.Minute, false, noInstallWait)
 	if err == nil {
 		t.Fatal("expected an error")
 	}
+	assertReadUninstallResult(t, routes.getURLs)
 	text := out.String()
 	if !strings.Contains(text, "    UNKNOWN WORKFLOW (name=Joiner)") || !strings.Contains(text, "      not reported") {
 		t.Fatalf("stdout = %s", text)
@@ -249,13 +253,14 @@ func TestUninstallIncompletePrintsUnknown(t *testing.T) {
 func TestUninstallIncompleteExpiredReportIsNotEveryObjectRemoved(t *testing.T) {
 	routes := newUninstallRoutes()
 	routes.endedCode = errUninstallIncomplete
-	routes.liveCode = http.StatusGone
-	routes.live = atlasCode(errUninstallReportExpired, "track-missing")
+	routes.resultCode = http.StatusGone
+	routes.result = atlasCode(errUninstallReportExpired, "track-missing")
 	var out bytes.Buffer
 	err := runUninstall(context.Background(), routes.client(), "pkg-1", strings.NewReader("y\n"), &out, time.Minute, false, noInstallWait)
 	if err == nil {
 		t.Fatal("expected an error")
 	}
+	assertReadUninstallResult(t, routes.getURLs)
 	text := out.String()
 	for _, want := range []string{"Status: ENDED", "Uninstall ended: UNINSTALL_INCOMPLETE", errUninstallReportExpired} {
 		if !strings.Contains(text, want) {
@@ -539,15 +544,32 @@ func TestUninstallListForbiddenNamesTenantInstallations(t *testing.T) {
 func TestUninstallIncompleteUnavailableSaysStillInstalled(t *testing.T) {
 	routes := newUninstallRoutes()
 	routes.endedCode = errUninstallIncomplete
-	routes.liveCode = http.StatusServiceUnavailable
-	routes.live = atlasText("UNINSTALL_REPORT_UNAVAILABLE", "track-live")
+	routes.resultCode = http.StatusServiceUnavailable
+	routes.result = atlasText("UNINSTALL_REPORT_UNAVAILABLE", "track-result")
 	var out bytes.Buffer
 	err := runUninstall(context.Background(), routes.client(), "pkg-1", strings.NewReader("y\n"), &out, time.Minute, false, noInstallWait)
 	if err == nil {
 		t.Fatal("expected an error")
 	}
+	assertReadUninstallResult(t, routes.getURLs)
 	if !strings.Contains(out.String(), "The package is still installed. Run uninstall again to remove what is left.") {
 		t.Fatalf("stdout = %s", out.String())
+	}
+}
+
+func assertReadUninstallResult(t *testing.T, urls []string) {
+	t.Helper()
+	sawResult := false
+	for _, endpoint := range urls {
+		if strings.HasSuffix(endpoint, "/uninstall/live") {
+			t.Fatalf("unexpected request to removed /uninstall/live endpoint: %v", urls)
+		}
+		if strings.HasSuffix(endpoint, "/uninstall/result") {
+			sawResult = true
+		}
+	}
+	if !sawResult {
+		t.Fatalf("expected request to /uninstall/result, got: %v", urls)
 	}
 }
 
@@ -568,8 +590,8 @@ type uninstallRoutes struct {
 	preview              string
 	previewCode          int
 	previewReads         int
-	live                 string
-	liveCode             int
+	result               string
+	resultCode           int
 	postCode             int
 	postBody             string
 	secondPostCode       int
@@ -579,7 +601,7 @@ type uninstallRoutes struct {
 	listCode             int
 	decisionCode         string
 	sawRemoving          bool
-	liveAfterRemoving    bool
+	resultAfterRemoving  bool
 	notFoundBeforeStatus int
 	installations        map[string]string
 	getURLs              []string
@@ -594,8 +616,8 @@ func newUninstallRoutes() *uninstallRoutes {
 		list:        installList("inst-1", statusComplete),
 		preview:     `{"installationId":"inst-1","status":"COMPLETE","uninstallStatus":"PREVIEW_READY","packageId":"pkg-1","version":"1.0.0","objects":[{"objectType":"WORKFLOW","objectId":"wf-1","objectName":"Leaver","action":"WOULD_DELETE"},{"objectType":"UI_PLUGIN","objectId":"plugin-1","objectName":"Joiner","action":"NOT_PREVIEWED"}]}`,
 		previewCode: http.StatusOK,
-		live:        `{"installationId":"inst-1","status":"UNINSTALLED","uninstallStatus":"REMOVED","packageId":"pkg-1","version":"1.0.0","objects":[{"objectType":"WORKFLOW","objectId":"wf-1","objectName":"Leaver","outcome":"REMOVED"}]}`,
-		liveCode:    http.StatusOK,
+		result:      `{"installationId":"inst-1","status":"UNINSTALLED","uninstallStatus":"REMOVED","packageId":"pkg-1","version":"1.0.0","objects":[{"objectType":"WORKFLOW","objectId":"wf-1","objectName":"Leaver","outcome":"REMOVED"}]}`,
+		resultCode:  http.StatusOK,
 		postCode:    http.StatusAccepted,
 		postBody:    `{"installationId":"inst-1","status":"COMPLETE","uninstallStatus":"PREVIEWING","packageId":"pkg-1","version":"1.0.0","objects":[{"objectType":"WORKFLOW","objectId":"wf-1","objectName":"Leaver"}]}`,
 		endedCode:   "decline",
@@ -619,9 +641,11 @@ func (r *uninstallRoutes) get(ctx context.Context, endpoint string, headers map[
 	case strings.HasSuffix(endpoint, "/uninstall/preview"):
 		r.previewReads++
 		return jsonResponse(r.previewCode, r.preview), nil
+	case strings.HasSuffix(endpoint, "/uninstall/result"):
+		r.resultAfterRemoving = r.sawRemoving
+		return jsonResponse(r.resultCode, r.result), nil
 	case strings.HasSuffix(endpoint, "/uninstall/live"):
-		r.liveAfterRemoving = r.sawRemoving
-		return jsonResponse(r.liveCode, r.live), nil
+		return jsonResponse(http.StatusNotFound, `{"message":"Not Found"}`), nil
 	default:
 		id := endpoint[strings.LastIndex(endpoint, "/")+1:]
 		if body, ok := r.installations[id]; ok {
