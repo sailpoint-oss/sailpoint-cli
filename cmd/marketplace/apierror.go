@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/sailpoint-oss/sailpoint-cli/internal/client"
 )
 
 // slptRequestIDHeader names the SailPoint header that includes the tracking id.
@@ -187,11 +189,30 @@ func unreachableErrorf(action, retryCommand string, err error) error {
 		}
 		return contextMessageError(msg, err)
 	}
+	var timeoutErr *client.ResponseTimeoutError
+	if errors.As(err, &timeoutErr) {
+		return contextMessageError(responseTimeoutMessage(action, retryCommand, timeoutErr), err)
+	}
 	msg := fmt.Sprintf("Could not reach SailPoint to %s. The CLI retried and still could not connect.\nCause: %s", action, transportCause(err))
 	if retryCommand != "" {
 		msg += "\nCheck your network connection and the environment set with '" + cmdEnv + "', then run " + retryCommand + " again."
 	}
 	return fmt.Errorf("%s", msg)
+}
+
+// responseTimeoutMessage explains a request that SailPoint accepted but did not answer in time.
+// It is not retried, and a write may still finish, so the user is told to check first.
+func responseTimeoutMessage(action, retryCommand string, err *client.ResponseTimeoutError) string {
+	msg := fmt.Sprintf("Could not %s: SailPoint did not respond within %s.", action, err.WaitText())
+	switch {
+	case err.MayHaveApplied() && retryCommand != "":
+		msg += " The request may still finish, so check the result before you run " + retryCommand + " again."
+	case err.MayHaveApplied():
+		msg += " The request may still finish, so check the result before you try again."
+	case retryCommand != "":
+		msg += " Run " + retryCommand + " again."
+	}
+	return msg + "\nTo wait longer, set " + client.ResponseTimeoutEnvVar + ", for example " + client.ResponseTimeoutEnvVar + "=5m."
 }
 
 // transportCause removes request URLs from transport errors.
@@ -367,8 +388,13 @@ func statusHint(op string, code int) string {
 		return conflictHint(op)
 	case http.StatusInternalServerError:
 		return "SailPoint could not handle this request. Wait a moment and try again."
-	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+	case http.StatusBadGateway, http.StatusServiceUnavailable:
 		return "The CLI retried this request and SailPoint is still unavailable. Wait a moment and try again."
+	case http.StatusGatewayTimeout:
+		// POST and PATCH are not retried on 504, and the request may have finished anyway.
+		return "SailPoint did not answer in time, but the request may still have finished. If this command creates or changes something, check the result before you run it again."
+	case http.StatusTooManyRequests:
+		return "SailPoint is limiting the rate of requests for this tenant. Wait a minute and try again."
 	default:
 		return ""
 	}

@@ -9,6 +9,9 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sailpoint-oss/sailpoint-cli/internal/client"
 )
 
 // TestParseAPIError covers the trackingId field, requestId aliases, and bodies that are not JSON.
@@ -334,5 +337,67 @@ func TestInstallAPIErrorSanitizesTrackingID(t *testing.T) {
 	}
 	if !strings.Contains(got, "request") || !strings.Contains(got, "Injected") {
 		t.Errorf("sanitized request id missing from %q", got)
+	}
+}
+
+// TestStatusHintForUnavailableStatuses covers the advice after the client gave up: 502 and 503
+// were retried, a 504 may have finished on SailPoint and must be checked before a second run,
+// and a 429 is rate limiting.
+func TestStatusHintForUnavailableStatuses(t *testing.T) {
+	tests := []struct {
+		status  int
+		want    string
+		notWant string
+	}{
+		{http.StatusBadGateway, "The CLI retried this request", ""},
+		{http.StatusServiceUnavailable, "The CLI retried this request", ""},
+		{http.StatusGatewayTimeout, "check the result before you run it again", "The CLI retried"},
+		{http.StatusTooManyRequests, "limiting the rate of requests", "The CLI retried"},
+	}
+	for _, tt := range tests {
+		t.Run(http.StatusText(tt.status), func(t *testing.T) {
+			got := statusHint(opCreateAlias, tt.status)
+			if !strings.Contains(got, tt.want) {
+				t.Errorf("statusHint(%d) = %q, want it to contain %q", tt.status, got, tt.want)
+			}
+			if tt.notWant != "" && strings.Contains(got, tt.notWant) {
+				t.Errorf("statusHint(%d) = %q, must not contain %q", tt.status, got, tt.notWant)
+			}
+		})
+	}
+}
+
+// TestUnreachableErrorExplainsResponseTimeout covers a request SailPoint accepted but did not
+// answer: the message names the wait and SAIL_HTTP_TIMEOUT instead of saying the CLI retried
+// a connection, and for a write it says to check the result before running the command again.
+func TestUnreachableErrorExplainsResponseTimeout(t *testing.T) {
+	tests := []struct {
+		method  string
+		want    string
+		notWant string
+	}{
+		{http.MethodPost, "check the result before you run sail marketplace alias list again", "Run sail"},
+		{http.MethodGet, "Run sail marketplace alias list again.", "may still finish"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.method, func(t *testing.T) {
+			cause := &url.Error{Op: tt.method, URL: "https://tenant.example/x", Err: &client.ResponseTimeoutError{Method: tt.method, Wait: 2 * time.Minute}}
+			err := unreachableErrorf("create the alias", "sail marketplace alias list", cause)
+			got := err.Error()
+			for _, want := range []string{"Could not create the alias: SailPoint did not respond within 2m0s.", tt.want, client.ResponseTimeoutEnvVar + "=5m"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("message %q does not contain %q", got, want)
+				}
+			}
+			for _, notWant := range []string{tt.notWant, "could not connect", "tenant.example"} {
+				if strings.Contains(got, notWant) {
+					t.Errorf("message %q must not contain %q", got, notWant)
+				}
+			}
+			var timeoutErr *client.ResponseTimeoutError
+			if !errors.As(err, &timeoutErr) {
+				t.Error("the timeout error should stay in the chain")
+			}
+		})
 	}
 }

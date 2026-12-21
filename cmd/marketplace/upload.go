@@ -4,6 +4,7 @@ package marketplace
 import (
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -179,6 +180,13 @@ func uploadArtifact(ctx context.Context, artifactPath string, target *uploadURL,
 	}
 
 	resp, err := newUploadHTTPClient().Do(req)
+	var timeoutErr *client.ResponseTimeoutError
+	if errors.As(err, &timeoutErr) {
+		err = fmt.Errorf("Could not upload the package artifact: the upload location did not respond within %s.\nTo wait longer, set %s, for example %s=5m.\n%s",
+			timeoutErr.WaitText(), client.ResponseTimeoutEnvVar, client.ResponseTimeoutEnvVar, freshUploadURLAdvice(retryCommand))
+		debugUploadFailed(retryCommand, err)
+		return err
+	}
 	if err != nil {
 		err = fmt.Errorf("Could not upload the package artifact. The CLI retried and still could not reach the upload location.\nCause: %s\n%s",
 			transportCause(err), freshUploadURLAdvice(retryCommand))

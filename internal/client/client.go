@@ -48,7 +48,8 @@ const (
 )
 
 // NewSpClient builds a client that retries GET, PUT, and DELETE on 500, 502, 503, and 504,
-// and retries POST on 502, 503, and 504 when the body can be sent again.
+// retries POST and PATCH on 502 and 503, and retries every method on 429, when the body can be
+// sent again. See RetryingHTTPClient for the wait and timeout rules.
 func NewSpClient(cfg config.CLIConfig) Client {
 	return &SpClient{
 		cfg:    cfg,
