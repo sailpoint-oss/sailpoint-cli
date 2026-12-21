@@ -28,7 +28,7 @@ import (
 	"github.com/spf13/viper"
 )
 
-var version = "2.8.1"
+var version = "2.8.2"
 
 //go:embed root.md
 var rootHelp string
