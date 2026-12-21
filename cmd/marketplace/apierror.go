@@ -29,7 +29,7 @@ const (
 	opInstall                 = "install"
 	opUninstall               = "uninstall"
 	opUninstallPreview        = "uninstall preview"
-	opUninstallLive           = "uninstall live report"
+	opUninstallResult         = "uninstall result report"
 	opUninstallConfirm        = "confirm uninstall"
 	opUninstallCancel         = "cancel uninstall"
 	opInstallConfirm          = "confirm install"
@@ -139,7 +139,7 @@ func describeAPIOp(op string) string {
 		return "Starting the uninstall failed"
 	case opUninstallPreview:
 		return "Reading the uninstall preview failed"
-	case opUninstallLive:
+	case opUninstallResult:
 		return "Reading the uninstall report failed"
 	case opUninstallConfirm:
 		return "Confirming the uninstall failed"
@@ -417,7 +417,7 @@ func notFoundHint(op string) string {
 		return "Not found. Check the --" + flagPackageID + " value. Aliases are only available to the tenant that publishes the package."
 	case opUninstall:
 		return "This installation is not in this tenant."
-	case opUninstallPreview, opUninstallLive:
+	case opUninstallPreview, opUninstallResult:
 		return "The uninstall report was not found for this installation."
 	default:
 		return ""

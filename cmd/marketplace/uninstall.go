@@ -59,7 +59,7 @@ type uninstallInstallation struct {
 	ErrorMessage       string     `json:"errorMessage,omitempty"`
 }
 
-// uninstallObject is one preview or live-report entry.
+// uninstallObject is one preview or result-report entry.
 type uninstallObject struct {
 	ObjectType string `json:"objectType"`
 	ObjectID   string `json:"objectId"`
@@ -69,7 +69,7 @@ type uninstallObject struct {
 	Detail     string `json:"detail,omitempty"`
 }
 
-// uninstallReport is GET .../uninstall/preview or .../uninstall/live.
+// uninstallReport is GET .../uninstall/preview or .../uninstall/result.
 type uninstallReport struct {
 	InstallationID     string            `json:"installationId"`
 	Status             string            `json:"status"`
@@ -592,7 +592,7 @@ func printUninstallSuccess(ctx context.Context, c client.Client, installationID 
 	if final.RemovedAt != nil {
 		_, _ = fmt.Fprintf(out, "Removed at %s\n", final.RemovedAt.UTC().Format(time.RFC3339))
 	}
-	report, body, resp, err := getUninstallLive(ctx, c, installationID)
+	report, body, resp, err := getUninstallResult(ctx, c, installationID)
 	if err != nil {
 		_, _ = fmt.Fprintln(out, err.Error())
 		return nil
@@ -602,15 +602,15 @@ func printUninstallSuccess(ctx context.Context, c client.Client, installationID 
 		return nil
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		_, _ = fmt.Fprintln(out, apiErrorf(opUninstallLive, resp, body).Error())
+		_, _ = fmt.Fprintln(out, apiErrorf(opUninstallResult, resp, body).Error())
 		return nil
 	}
-	printLiveObjects(out, report.Objects)
+	printResultObjects(out, report.Objects)
 	return nil
 }
 
 func printIncompleteReport(ctx context.Context, c client.Client, installationID string, final uninstallInstallation, out io.Writer) error {
-	report, body, resp, err := getUninstallLive(ctx, c, installationID)
+	report, body, resp, err := getUninstallResult(ctx, c, installationID)
 	if err != nil {
 		printPackageStillInstalled(out)
 		return err
@@ -622,9 +622,9 @@ func printIncompleteReport(ctx context.Context, c client.Client, installationID 
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		printPackageStillInstalled(out)
-		return apiErrorf(opUninstallLive, resp, body)
+		return apiErrorf(opUninstallResult, resp, body)
 	}
-	printLiveObjects(out, report.Objects)
+	printResultObjects(out, report.Objects)
 	printPackageStillInstalled(out)
 	return nil
 }
@@ -633,19 +633,19 @@ func printPackageStillInstalled(out io.Writer) {
 	_, _ = fmt.Fprintln(out, "The package is still installed. Run uninstall again to remove what is left.")
 }
 
-func printLiveObjects(out io.Writer, objects []uninstallObject) {
+func printResultObjects(out io.Writer, objects []uninstallObject) {
 	printPackageObjects(out, objects, true)
 }
 
-// printPackageObjects writes preview or live objects in the same shape as an install preview.
-func printPackageObjects(out io.Writer, objects []uninstallObject, live bool) {
+// printPackageObjects writes preview or result objects in the same shape as an install preview.
+func printPackageObjects(out io.Writer, objects []uninstallObject, result bool) {
 	if len(objects) == 0 {
 		return
 	}
 	_, _ = fmt.Fprintln(out, "  Package objects")
 	for _, object := range objects {
 		verb := object.Action
-		if live {
+		if result {
 			verb = object.Outcome
 		}
 		action := strings.ToUpper(strings.TrimSpace(safeErrorText(verb)))
@@ -659,7 +659,7 @@ func printPackageObjects(out io.Writer, objects []uninstallObject, live bool) {
 		default:
 			_, _ = fmt.Fprintf(out, "    Object%s\n", ref)
 		}
-		if live && strings.TrimSpace(object.Detail) != "" {
+		if result && strings.TrimSpace(object.Detail) != "" {
 			_, _ = fmt.Fprintf(out, "      %s\n", safeErrorText(object.Detail))
 		}
 	}
@@ -688,9 +688,9 @@ func printReportExpired(out io.Writer, body []byte, resp *http.Response) {
 	}
 }
 
-func getUninstallLive(ctx context.Context, c client.Client, installationID string) (uninstallReport, []byte, *http.Response, error) {
-	endpoint := installationPath(installationID) + "/uninstall/live"
-	body, resp, err := uninstallGET(ctx, c, endpoint, opUninstallLive, "read the uninstall report", cmdUninstall)
+func getUninstallResult(ctx context.Context, c client.Client, installationID string) (uninstallReport, []byte, *http.Response, error) {
+	endpoint := installationPath(installationID) + "/uninstall/result"
+	body, resp, err := uninstallGET(ctx, c, endpoint, opUninstallResult, "read the uninstall report", cmdUninstall)
 	if err != nil {
 		return uninstallReport{}, nil, nil, err
 	}
