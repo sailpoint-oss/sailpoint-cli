@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/bubbles/list"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/log"
 	"github.com/sailpoint-oss/sailpoint-cli/internal/client"
 )
 
@@ -446,5 +447,34 @@ func TestPickerViewFitsTheWindow(t *testing.T) {
 		if !strings.Contains(strings.Split(view, "\n")[1], "found so far") {
 			t.Errorf("%dx%d: the status line is not the first line:\n%s", size.w, size.h, view)
 		}
+	}
+}
+
+// TestQuietInfoLogs covers the log level while the picker runs: Info is raised to Warn so a
+// retry notice does not draw over the picker, and Debug from --debug is kept. Both are
+// restored afterward.
+func TestQuietInfoLogs(t *testing.T) {
+	tests := []struct {
+		level  log.Level
+		during log.Level
+	}{
+		{log.InfoLevel, log.WarnLevel},
+		{log.DebugLevel, log.DebugLevel},
+		{log.WarnLevel, log.WarnLevel},
+	}
+	prev := log.GetLevel()
+	t.Cleanup(func() { log.SetLevel(prev) })
+	for _, tt := range tests {
+		t.Run(tt.level.String(), func(t *testing.T) {
+			log.SetLevel(tt.level)
+			restore := quietInfoLogs()
+			if got := log.GetLevel(); got != tt.during {
+				t.Errorf("level while the picker runs = %v, want %v", got, tt.during)
+			}
+			restore()
+			if got := log.GetLevel(); got != tt.level {
+				t.Errorf("level after the picker = %v, want %v", got, tt.level)
+			}
+		})
 	}
 }

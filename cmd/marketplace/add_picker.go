@@ -561,6 +561,8 @@ func pickObjects(ctx context.Context, c client.Client, cfg pickerConfig, in io.R
 	defer restore()
 
 	askTerminalBeforePicker()
+	restoreLogs := quietInfoLogs()
+	defer restoreLogs()
 
 	program := tea.NewProgram(newPickerModel(ctx, c, cfg),
 		tea.WithAltScreen(), tea.WithInput(in), tea.WithOutput(out), tea.WithContext(ctx))
@@ -600,6 +602,19 @@ func restoreTerminalAfter(in io.Reader) func() {
 		return func() {}
 	}
 	return func() { _ = term.Restore(int(f.Fd()), state) }
+}
+
+// quietInfoLogs raises the log level from Info to Warn and returns a function that puts it
+// back. Info lines, such as the client's notice that it is waiting before a retry, would be
+// drawn over the picker's screen, which already shows that a list is still loading. A Debug
+// level set with --debug is kept.
+func quietInfoLogs() func() {
+	prev := log.GetLevel()
+	if prev != log.InfoLevel {
+		return func() {}
+	}
+	log.SetLevel(log.WarnLevel)
+	return func() { log.SetLevel(prev) }
 }
 
 // askTerminalBeforePicker sends the terminal queries that would otherwise happen while the
