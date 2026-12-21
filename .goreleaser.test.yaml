@@ -18,7 +18,7 @@ builds:
     env:
       - CGO_ENABLED=0
     ldflags:
-      - -s -w -X main.version={{ .Version }}
+      - -s -w -X github.com/sailpoint-oss/sailpoint-cli/cmd/root.version={{ .Version }}
     hooks:
       post:
         - cmd: ./assets/sign-windows-executable.sh '{{ .Path }}'
@@ -30,7 +30,7 @@ builds:
     env:
       - CGO_ENABLED=0
     ldflags:
-      - -s -w -X main.version={{ .Version }}
+      - -s -w -X github.com/sailpoint-oss/sailpoint-cli/cmd/root.version={{ .Version }}
 
   - id: macos
     binary: bin/sail
@@ -38,7 +38,7 @@ builds:
     goos: [darwin]
     goarch: [amd64, arm64]
     ldflags:
-      - -s -w -X main.version={{ .Version }}
+      - -s -w -X github.com/sailpoint-oss/sailpoint-cli/cmd/root.version={{ .Version }}
 
 archives:
   - id: nix
