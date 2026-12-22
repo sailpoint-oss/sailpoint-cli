@@ -3,13 +3,16 @@ package client
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/sailpoint-oss/sailpoint-cli/internal/config"
 )
@@ -24,15 +27,33 @@ type Client interface {
 
 // SpClient provides access to SP APIs.
 type SpClient struct {
-	cfg         config.CLIConfig
-	client      *http.Client
+	cfg    config.CLIConfig
+	client *http.Client
+
+	tokenMu     sync.Mutex // guards the token fields and serializes token lookups
 	accessToken string
+	tokenUntil  time.Time // reuse accessToken until this time
+
+	// fetchToken and now replace config.GetAuthToken and time.Now in tests.
+	fetchToken func() (string, error)
+	now        func() time.Time
 }
 
+const (
+	// tokenRefreshMargin is how long before expiry a cached token is looked up again, so a
+	// request never starts with a token that is about to expire.
+	tokenRefreshMargin = 60 * time.Second
+	// tokenCacheFallback is how long a token with no readable expiry is reused.
+	tokenCacheFallback = time.Minute
+)
+
+// NewSpClient builds a client that retries GET, PUT, and DELETE on 500, 502, 503, and 504,
+// retries POST and PATCH on 502 and 503, and retries every method on 429, when the body can be
+// sent again. See RetryingHTTPClient for the wait and timeout rules.
 func NewSpClient(cfg config.CLIConfig) Client {
 	return &SpClient{
 		cfg:    cfg,
-		client: &http.Client{},
+		client: RetryingHTTPClient(),
 	}
 }
 
@@ -42,10 +63,13 @@ func (c *SpClient) Get(ctx context.Context, url string, headers map[string]strin
 		return nil, err
 	}
 
+	var accessToken string
 	if sendAuth {
-		if err := c.ensureAccessToken(ctx); err != nil {
+		token, err := c.ensureAccessToken(ctx)
+		if err != nil {
 			return nil, err
 		}
+		accessToken = token
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
@@ -53,7 +77,7 @@ func (c *SpClient) Get(ctx context.Context, url string, headers map[string]strin
 		return nil, err
 	}
 	if sendAuth {
-		req.Header.Add("Authorization", "Bearer "+c.accessToken)
+		req.Header.Add("Authorization", "Bearer "+accessToken)
 	}
 
 	// Add any additional headers
@@ -61,20 +85,14 @@ func (c *SpClient) Get(ctx context.Context, url string, headers map[string]strin
 		req.Header.Add(k, v)
 	}
 
-	if c.cfg.Debug {
-		dbg, _ := httputil.DumpRequest(req, true)
-		fmt.Println(string(dbg))
-	}
+	debugRequest(c.cfg.Debug, req)
 
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 
-	if c.cfg.Debug {
-		dbg, _ := httputil.DumpResponse(resp, true)
-		fmt.Println(string(dbg))
-	}
+	debugResponse(c.cfg.Debug, resp)
 	return resp, nil
 }
 
@@ -84,10 +102,13 @@ func (c *SpClient) Delete(ctx context.Context, url string, params map[string]str
 		return nil, err
 	}
 
+	var accessToken string
 	if sendAuth {
-		if err := c.ensureAccessToken(ctx); err != nil {
+		token, err := c.ensureAccessToken(ctx)
+		if err != nil {
 			return nil, err
 		}
+		accessToken = token
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, target, nil)
@@ -95,7 +116,7 @@ func (c *SpClient) Delete(ctx context.Context, url string, params map[string]str
 		return nil, err
 	}
 	if sendAuth {
-		req.Header.Add("Authorization", "Bearer "+c.accessToken)
+		req.Header.Add("Authorization", "Bearer "+accessToken)
 	}
 
 	// Add any additional headers
@@ -103,10 +124,7 @@ func (c *SpClient) Delete(ctx context.Context, url string, params map[string]str
 		req.Header.Add(k, v)
 	}
 
-	if c.cfg.Debug {
-		dbg, _ := httputil.DumpRequest(req, true)
-		fmt.Println(string(dbg))
-	}
+	debugRequest(c.cfg.Debug, req)
 
 	if params != nil {
 		q := req.URL.Query()
@@ -121,10 +139,7 @@ func (c *SpClient) Delete(ctx context.Context, url string, params map[string]str
 		return nil, err
 	}
 
-	if c.cfg.Debug {
-		dbg, _ := httputil.DumpResponse(resp, true)
-		fmt.Println(string(dbg))
-	}
+	debugResponse(c.cfg.Debug, resp)
 	return resp, nil
 }
 
@@ -134,10 +149,13 @@ func (c *SpClient) Post(ctx context.Context, url string, contentType string, bod
 		return nil, err
 	}
 
+	var accessToken string
 	if sendAuth {
-		if err := c.ensureAccessToken(ctx); err != nil {
+		token, err := c.ensureAccessToken(ctx)
+		if err != nil {
 			return nil, err
 		}
+		accessToken = token
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, body)
@@ -147,7 +165,7 @@ func (c *SpClient) Post(ctx context.Context, url string, contentType string, bod
 
 	req.Header.Add("Content-Type", contentType)
 	if sendAuth {
-		req.Header.Add("Authorization", "Bearer "+c.accessToken)
+		req.Header.Add("Authorization", "Bearer "+accessToken)
 	}
 
 	// Add any additional headers
@@ -155,19 +173,13 @@ func (c *SpClient) Post(ctx context.Context, url string, contentType string, bod
 		req.Header.Add(k, v)
 	}
 
-	if c.cfg.Debug {
-		dbg, _ := httputil.DumpRequest(req, true)
-		fmt.Println(string(dbg))
-	}
+	debugRequest(c.cfg.Debug, req)
 
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
-	if c.cfg.Debug {
-		dbg, _ := httputil.DumpResponse(resp, true)
-		fmt.Println(string(dbg))
-	}
+	debugResponse(c.cfg.Debug, resp)
 	return resp, nil
 }
 
@@ -177,10 +189,13 @@ func (c *SpClient) Put(ctx context.Context, url string, contentType string, body
 		return nil, err
 	}
 
+	var accessToken string
 	if sendAuth {
-		if err := c.ensureAccessToken(ctx); err != nil {
+		token, err := c.ensureAccessToken(ctx)
+		if err != nil {
 			return nil, err
 		}
+		accessToken = token
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target, body)
@@ -189,7 +204,7 @@ func (c *SpClient) Put(ctx context.Context, url string, contentType string, body
 	}
 	req.Header.Add("Content-Type", contentType)
 	if sendAuth {
-		req.Header.Add("Authorization", "Bearer "+c.accessToken)
+		req.Header.Add("Authorization", "Bearer "+accessToken)
 	}
 
 	// Add any additional headers
@@ -197,20 +212,14 @@ func (c *SpClient) Put(ctx context.Context, url string, contentType string, body
 		req.Header.Add(k, v)
 	}
 
-	if c.cfg.Debug {
-		dbg, _ := httputil.DumpRequest(req, true)
-		fmt.Println(string(dbg))
-	}
+	debugRequest(c.cfg.Debug, req)
 
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 
-	if c.cfg.Debug {
-		dbg, _ := httputil.DumpResponse(resp, true)
-		fmt.Println(string(dbg))
-	}
+	debugResponse(c.cfg.Debug, resp)
 
 	return resp, nil
 }
@@ -221,10 +230,13 @@ func (c *SpClient) Patch(ctx context.Context, url string, body io.Reader, header
 		return nil, err
 	}
 
+	var accessToken string
 	if sendAuth {
-		if err := c.ensureAccessToken(ctx); err != nil {
+		token, err := c.ensureAccessToken(ctx)
+		if err != nil {
 			return nil, err
 		}
+		accessToken = token
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, target, body)
@@ -232,7 +244,7 @@ func (c *SpClient) Patch(ctx context.Context, url string, body io.Reader, header
 		return nil, err
 	}
 	if sendAuth {
-		req.Header.Add("Authorization", "Bearer "+c.accessToken)
+		req.Header.Add("Authorization", "Bearer "+accessToken)
 	}
 
 	// Add any additional headers
@@ -240,33 +252,79 @@ func (c *SpClient) Patch(ctx context.Context, url string, body io.Reader, header
 		req.Header.Add(k, v)
 	}
 
-	if c.cfg.Debug {
-		dbg, _ := httputil.DumpRequest(req, true)
-		fmt.Println(string(dbg))
-	}
+	debugRequest(c.cfg.Debug, req)
 
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 
-	if c.cfg.Debug {
-		dbg, _ := httputil.DumpResponse(resp, true)
-		fmt.Println(string(dbg))
-	}
+	debugResponse(c.cfg.Debug, resp)
 
 	return resp, nil
 }
 
-func (c *SpClient) ensureAccessToken(ctx context.Context) error {
-	token, err := config.GetAuthToken()
+// ensureAccessToken returns a current access token. It holds tokenMu while it reads the
+// configuration, because config.GetAuthToken uses viper's global state and the keyring, which
+// are not safe for concurrent use. Callers such as the interactive picker send requests from
+// several goroutines at once.
+//
+// A lookup reads the configuration and the keyring and takes a few hundred milliseconds, so the
+// token is kept until shortly before it expires. Without the cache, every request of a paged
+// listing waits for its own lookup, one after the other.
+func (c *SpClient) ensureAccessToken(ctx context.Context) (string, error) {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+
+	now := time.Now
+	if c.now != nil {
+		now = c.now
+	}
+	if c.accessToken != "" && now().Before(c.tokenUntil) {
+		return c.accessToken, nil
+	}
+
+	fetch := config.GetAuthToken
+	if c.fetchToken != nil {
+		fetch = c.fetchToken
+	}
+	token, err := fetch()
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	c.accessToken = token
+	if expiry, ok := tokenExpiry(token); ok {
+		c.tokenUntil = expiry.Add(-tokenRefreshMargin)
+	} else {
+		c.tokenUntil = now().Add(tokenCacheFallback)
+	}
 
-	return nil
+	return token, nil
+}
+
+// tokenExpiry reads the exp claim of a JWT without checking its signature. The server checks
+// the token. This only decides when to look it up again.
+func tokenExpiry(token string) (time.Time, bool) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return time.Time{}, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return time.Time{}, false
+	}
+	var claims struct {
+		Exp json.Number `json:"exp"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.Exp == "" {
+		return time.Time{}, false
+	}
+	seconds, err := claims.Exp.Float64()
+	if err != nil || seconds <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(int64(seconds), 0), true
 }
 
 // resolveUrl determines the absolute url for a request and whether the

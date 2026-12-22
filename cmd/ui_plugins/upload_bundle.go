@@ -52,6 +52,7 @@ var assetContentTypes = map[string]string{
 	".txt":   "text/plain",
 	".pdf":   "application/pdf",
 	".wasm":  "application/wasm",
+	".data":  "application/octet-stream",
 	".md":    "text/markdown",
 }
 

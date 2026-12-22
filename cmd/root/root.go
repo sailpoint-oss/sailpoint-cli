@@ -8,6 +8,7 @@ import (
 	"github.com/sailpoint-oss/sailpoint-cli/cmd/connector"
 	"github.com/sailpoint-oss/sailpoint-cli/cmd/environment"
 	"github.com/sailpoint-oss/sailpoint-cli/cmd/jsonpath"
+	"github.com/sailpoint-oss/sailpoint-cli/cmd/marketplace"
 	"github.com/sailpoint-oss/sailpoint-cli/cmd/reassign"
 	"github.com/sailpoint-oss/sailpoint-cli/cmd/report"
 	"github.com/sailpoint-oss/sailpoint-cli/cmd/rule"
@@ -61,6 +62,7 @@ func NewRootCommand() *cobra.Command {
 		connector.NewConnCmd(t),
 		environment.NewEnvironmentCommand(),
 		jsonpath.NewJSONPathCmd(),
+		marketplace.NewMarketplaceCommand(),
 		report.NewReportCommand(),
 		sdk.NewSDKCommand(),
 		search.NewSearchCommand(),
