@@ -42,18 +42,34 @@ func PromptPassword(promptMsg string) (string, error) {
 	return strings.TrimSpace(string(bytePassword)), nil
 }
 
-// InputPrompt receives a string value using the label
+// InputPrompt receives a string value using the label. If standard input is
+// closed before any input is read, it reports an error and exits with a
+// nonzero status instead of prompting forever or answering on the user's behalf.
 func InputPrompt(label string) string {
-	var s string
-	r := bufio.NewReader(os.Stdin)
+	s, err := readPrompt(os.Stdin, os.Stderr, label)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "\nerror: no input received for %q (is standard input closed or non-interactive?)\n", label)
+		osExit(1)
+	}
+	return s
+}
+
+var osExit = os.Exit
+
+// readPrompt writes label to w and reads one line from r. It returns an error
+// if the input ends (or fails) before any input was read.
+func readPrompt(r io.Reader, w io.Writer, label string) (string, error) {
+	br := bufio.NewReader(r)
 	for {
-		fmt.Fprint(os.Stderr, label+" ")
-		s, _ = r.ReadString('\n')
+		fmt.Fprint(w, label+" ")
+		s, err := br.ReadString('\n')
 		if s != "" {
-			break
+			return strings.TrimSpace(s), nil
+		}
+		if err != nil {
+			return "", err
 		}
 	}
-	return strings.TrimSpace(s)
 }
 
 // ErrInterrupted is returned by PromptMasked when the user presses ^C.
