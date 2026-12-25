@@ -54,3 +54,25 @@ func TestReadMaskedEmptyEOF(t *testing.T) {
 		t.Fatalf("readMasked() error = %v, want io.EOF", err)
 	}
 }
+
+func TestReadPromptEOF(t *testing.T) {
+	var out bytes.Buffer
+	_, err := readPrompt(strings.NewReader(""), &out, "Press Enter to continue")
+	if err == nil {
+		t.Fatal("expected an error when input is closed, got nil")
+	}
+	if n := strings.Count(out.String(), "Press Enter to continue"); n != 1 {
+		t.Fatalf("expected prompt to be written once, got %d", n)
+	}
+}
+
+func TestReadPrompt(t *testing.T) {
+	got, err := readPrompt(strings.NewReader("\nacme\n"), io.Discard, "x")
+	if err != nil || got != "" {
+		t.Fatalf("got %q, %v; want empty answer for a bare Enter", got, err)
+	}
+	got, err = readPrompt(strings.NewReader("acme"), io.Discard, "x")
+	if err != nil || got != "acme" {
+		t.Fatalf("got %q, %v; want %q", got, err, "acme")
+	}
+}
