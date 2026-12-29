@@ -48,13 +48,17 @@ func (r apiContentResolver) resolve(ctx context.Context) ([]contentEntry, string
 	// "latest" (or an empty ref) is sent as no version parameter: the endpoint defaults to the
 	// package's latest version and echoes the one it read.
 	explicit := false
+	explicitVersion := ""
 	endpoint := publishEndpoint + "/" + r.packageID + "/contents"
 	if ref := strings.TrimSpace(r.version); ref != "" && !strings.EqualFold(ref, latestRef) {
 		explicit = true
+		explicitVersion = ref
 		endpoint += "?version=" + url.QueryEscape(ref)
 	}
 
-	body, err := r.get(ctx, endpoint, "look up the published package contents")
+	// Only the contents call names a missing version. The status lookup passes an empty version
+	// so a best-effort 404 stays quiet.
+	body, err := r.get(ctx, endpoint, "look up the published package contents", explicitVersion)
 	if err != nil {
 		return nil, "", err
 	}
@@ -91,7 +95,7 @@ func (r apiContentResolver) versionStatus(ctx context.Context, version string) s
 	if version == "" {
 		return ""
 	}
-	body, err := r.get(ctx, publishEndpoint+"/"+r.packageID+"?version="+url.QueryEscape(version), "")
+	body, err := r.get(ctx, publishEndpoint+"/"+r.packageID+"?version="+url.QueryEscape(version), "", "")
 	if err != nil {
 		return ""
 	}
@@ -109,7 +113,11 @@ func (r apiContentResolver) versionStatus(ctx context.Context, version string) s
 // get issues an authenticated GET and returns the 2xx body. When action is non-empty a transport
 // failure is reported as an unreachable error naming that action; otherwise the raw error is
 // returned (used for best-effort lookups whose failure should stay quiet).
-func (r apiContentResolver) get(ctx context.Context, endpoint, action string) ([]byte, error) {
+//
+// explicitVersion is the trimmed version this contents request asked for. Empty means the caller
+// did not name a version, so a 404 keeps the generic hint. The printed sentence uses safeErrorText
+// because the version is untrusted CLI input.
+func (r apiContentResolver) get(ctx context.Context, endpoint, action, explicitVersion string) ([]byte, error) {
 	headers := map[string]string{
 		"Accept":                   "application/json",
 		"X-SailPoint-Experimental": "true",
@@ -128,6 +136,15 @@ func (r apiContentResolver) get(ctx context.Context, endpoint, action string) ([
 		return nil, fmt.Errorf("reading contents response: %w", err)
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		version := safeErrorText(explicitVersion)
+		if resp.StatusCode == http.StatusNotFound && version != "" {
+			return nil, formatAPIError(opDiff, resp, body, func(statusCode int, _, _ string) string {
+				if statusCode != http.StatusNotFound {
+					return statusHint(opDiff, statusCode)
+				}
+				return "Version " + version + " was not found.\n" + notFoundHint(opDiff)
+			})
+		}
 		return nil, apiErrorf(opDiff, resp, body)
 	}
 	return body, nil
