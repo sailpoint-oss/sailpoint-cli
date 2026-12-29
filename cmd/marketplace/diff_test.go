@@ -349,8 +349,149 @@ func TestAPIContentResolverNotFound(t *testing.T) {
 		return jsonResponse(http.StatusNotFound, `{"message":"not found"}`), nil
 	}}
 	_, _, err := apiContentResolver{client: fc, packageID: "pkg", version: "9.9.9"}.resolve(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "--local") {
-		t.Fatalf("expected a diff-specific not-found error, got: %v", err)
+	if err == nil {
+		t.Fatal("expected a not-found error")
+	}
+	got := err.Error()
+	for _, want := range []string{
+		"Version 9.9.9 was not found.",
+		"--local",
+		"Check the --package-id value",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected error to contain %q, got: %s", want, got)
+		}
+	}
+}
+
+func TestAPIContentResolverNotFoundTrackingIDBeforeVersion(t *testing.T) {
+	fc := &fakeClient{getFn: func(ctx context.Context, url string, headers map[string]string) (*http.Response, error) {
+		return jsonResponse(http.StatusNotFound, `{"message":"not found","trackingId":"t-404"}`), nil
+	}}
+	_, _, err := apiContentResolver{client: fc, packageID: "pkg", version: "1.1.1"}.resolve(context.Background())
+	if err == nil {
+		t.Fatal("expected a not-found error")
+	}
+	got := err.Error()
+	idAt := strings.Index(got, "Tracking ID: t-404")
+	verAt := strings.Index(got, "Version 1.1.1 was not found.")
+	if idAt < 0 || verAt < 0 || idAt > verAt {
+		t.Fatalf("expected tracking ID before the version sentence, got: %s", got)
+	}
+}
+
+func TestAPIContentResolverNotFoundKeepsAPIMessage(t *testing.T) {
+	fc := &fakeClient{getFn: func(ctx context.Context, url string, headers map[string]string) (*http.Response, error) {
+		return jsonResponse(http.StatusNotFound, `{"message":"package missing"}`), nil
+	}}
+	_, _, err := apiContentResolver{client: fc, packageID: "pkg", version: "1.1.1"}.resolve(context.Background())
+	if err == nil {
+		t.Fatal("expected a not-found error")
+	}
+	got := err.Error()
+	for _, want := range []string{"package missing", "Version 1.1.1 was not found."} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected error to contain %q, got: %s", want, got)
+		}
+	}
+}
+
+func TestAPIContentResolverLatestNotFoundStaysGeneric(t *testing.T) {
+	fc := &fakeClient{getFn: func(ctx context.Context, url string, headers map[string]string) (*http.Response, error) {
+		return jsonResponse(http.StatusNotFound, `{"message":"not found"}`), nil
+	}}
+	_, _, err := apiContentResolver{client: fc, packageID: "pkg", version: latestRef}.resolve(context.Background())
+	if err == nil {
+		t.Fatal("expected a not-found error")
+	}
+	if strings.Contains(fc.lastURL, "version=") {
+		t.Fatalf("latest request included a version query: %s", fc.lastURL)
+	}
+	got := err.Error()
+	if !strings.Contains(got, "--local") || strings.Contains(got, "was not found.") {
+		t.Fatalf("expected the generic not-found hint, got: %s", got)
+	}
+}
+
+func TestRunDiffStopsOnMissingFromVersion(t *testing.T) {
+	var urls []string
+	fc := &fakeClient{getFn: func(ctx context.Context, url string, headers map[string]string) (*http.Response, error) {
+		urls = append(urls, url)
+		if strings.Contains(url, "version=1.0.0") {
+			return jsonResponse(http.StatusNotFound, `{"message":"not found"}`), nil
+		}
+		return jsonResponse(http.StatusOK, `{"version":"1.1.0","contents":[]}`), nil
+	}}
+	err := runDiff(context.Background(),
+		apiContentResolver{client: fc, packageID: "pkg", version: "1.0.0"},
+		apiContentResolver{client: fc, packageID: "pkg", version: "1.1.0"},
+		"1.0.0", "1.1.0", outputText, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "Version 1.0.0 was not found.") {
+		t.Fatalf("expected the from version to be named, got: %v", err)
+	}
+	for _, url := range urls {
+		if strings.Contains(url, "version=1.1.0") {
+			t.Fatalf("requested the to version after from failed: %v", urls)
+		}
+	}
+}
+
+func TestAPIContentResolverNon404OmitsVersionSentence(t *testing.T) {
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusInternalServerError} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			const body = `{"message":"nope"}`
+			fc := &fakeClient{getFn: func(ctx context.Context, url string, headers map[string]string) (*http.Response, error) {
+				return jsonResponse(code, body), nil
+			}}
+			_, _, err := apiContentResolver{client: fc, packageID: "pkg", version: "9.9.9"}.resolve(context.Background())
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			want := apiErrorf(opDiff, &http.Response{StatusCode: code, Status: http.StatusText(code)}, []byte(body)).Error()
+			if err.Error() != want {
+				t.Fatalf("got %q, want the current apiErrorf text %q", err.Error(), want)
+			}
+		})
+	}
+}
+
+func TestAPIContentResolverRedactedVersion(t *testing.T) {
+	fc := &fakeClient{getFn: func(ctx context.Context, url string, headers map[string]string) (*http.Response, error) {
+		return jsonResponse(http.StatusNotFound, `{"message":"not found"}`), nil
+	}}
+	_, _, err := apiContentResolver{client: fc, packageID: "pkg", version: "https://example.com"}.resolve(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "Version [redacted] was not found.") {
+		t.Fatalf("expected the redacted version sentence, got: %v", err)
+	}
+}
+
+func TestAPIContentResolverEmptySanitizedVersion(t *testing.T) {
+	fc := &fakeClient{getFn: func(ctx context.Context, url string, headers map[string]string) (*http.Response, error) {
+		return jsonResponse(http.StatusNotFound, `{"message":"not found"}`), nil
+	}}
+	_, _, err := apiContentResolver{client: fc, packageID: "pkg", version: "\x00"}.resolve(context.Background())
+	if err == nil {
+		t.Fatal("expected a not-found error")
+	}
+	got := err.Error()
+	if strings.Contains(got, "was not found.") || !strings.Contains(got, "--local") {
+		t.Fatalf("expected the generic hint for an empty sanitized version, got: %s", got)
+	}
+}
+
+func TestAPIContentResolverLatestStatusLookupNotFound(t *testing.T) {
+	fc := &fakeClient{getFn: func(ctx context.Context, url string, headers map[string]string) (*http.Response, error) {
+		if strings.Contains(url, "/contents") {
+			return jsonResponse(http.StatusOK, `{"packageId":"pkg","version":"2.0.0","contents":[]}`), nil
+		}
+		return jsonResponse(http.StatusNotFound, `{"message":"not found"}`), nil
+	}}
+	_, label, err := apiContentResolver{client: fc, packageID: "pkg", version: latestRef}.resolve(context.Background())
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if label != "2.0.0" || strings.Contains(label, "was not found.") {
+		t.Fatalf("label = %q, want the echoed version without a not-found sentence", label)
 	}
 }
 
