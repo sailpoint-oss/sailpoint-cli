@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -402,24 +403,52 @@ func SaveConfig() error {
 		return err
 	}
 
-	if _, err := os.Stat(filepath.Join(home, configFolder)); os.IsNotExist(err) {
-		err = os.Mkdir(filepath.Join(home, configFolder), 0777)
-		if err != nil {
-			log.Warn("failed to create %s folder for config. %v", configFolder, err)
+	target := viper.ConfigFileUsed()
+	if target == "" {
+		target = filepath.Join(home, configFolder, configYamlFile)
+	}
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		log.Warn("failed to create %s folder for config. %v", configFolder, err)
+		return err
+	}
+
+	tmp, err := os.CreateTemp(dir, ".config-*.yaml")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	defer func() {
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if err := viper.WriteConfigAs(tmpPath); err != nil {
+		return err
+	}
+
+	// Skip replacing the file when nothing changed (e.g. read-only commands).
+	if newBytes, err := os.ReadFile(tmpPath); err == nil {
+		if existing, err := os.ReadFile(target); err == nil && bytes.Equal(existing, newBytes) {
+			return nil
 		}
 	}
 
-	err = viper.WriteConfig()
-	if err != nil {
-		if _, ok := err.(viper.ConfigFileNotFoundError); ok {
-			err = viper.SafeWriteConfig()
-			if err != nil {
-				return err
-			}
-		} else {
-			return err
-		}
+	if info, err := os.Stat(target); err == nil {
+		_ = os.Chmod(tmpPath, info.Mode().Perm())
+	} else {
+		_ = os.Chmod(tmpPath, 0o600)
 	}
+
+	if err := os.Rename(tmpPath, target); err != nil {
+		return err
+	}
+	tmpPath = ""
 	return nil
 }
 
